@@ -1,0 +1,4 @@
+[mcp_servers.fastmcp_docs]
+name = "FastMCP Documentation"
+url = "https://gofastmcp.com/mcp"
+enabled = true
