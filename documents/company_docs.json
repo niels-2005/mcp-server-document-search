@@ -1,0 +1,52 @@
+[
+  {
+    "id": "faq-001",
+    "question": "Wie beantrage ich Urlaub?",
+    "answer": "Urlaub beantragen Sie über das HR-Portal. Der Antrag muss von Ihrer Führungskraft genehmigt werden."
+  },
+  {
+    "id": "faq-002",
+    "question": "Wie setze ich mein Passwort zurück?",
+    "answer": "Nutzen Sie die Funktion 'Passwort vergessen' im Login-Bereich oder wenden Sie sich an den IT-Service."
+  },
+  {
+    "id": "faq-003",
+    "question": "Wie verbinde ich mich mit dem VPN?",
+    "answer": "Installieren Sie den VPN-Client und melden Sie sich mit Ihrem Unternehmenskonto an."
+  },
+  {
+    "id": "faq-004",
+    "question": "Wo finde ich die Lohnabrechnungen?",
+    "answer": "Ihre Lohnabrechnungen stehen im Mitarbeiterportal im Bereich 'Dokumente' zur Verfügung."
+  },
+  {
+    "id": "faq-005",
+    "question": "Wie melde ich mich krank?",
+    "answer": "Informieren Sie Ihre Führungskraft und erfassen Sie die Krankmeldung gemäß Unternehmensrichtlinie."
+  },
+  {
+    "id": "faq-006",
+    "question": "Wie bestelle ich neue Hardware?",
+    "answer": "Erstellen Sie eine Anfrage im IT-Serviceportal und geben Sie den benötigten Gerätetyp an."
+  },
+  {
+    "id": "faq-007",
+    "question": "Wo finde ich das Organigramm?",
+    "answer": "Das aktuelle Organigramm befindet sich im Intranet im Bereich 'Unternehmen'."
+  },
+  {
+    "id": "faq-008",
+    "question": "Wie buche ich einen Besprechungsraum?",
+    "answer": "Besprechungsräume können über den Outlook-Kalender oder das Raumbuchungssystem reserviert werden."
+  },
+  {
+    "id": "faq-009",
+    "question": "An wen wende ich mich bei Datenschutzfragen?",
+    "answer": "Kontaktieren Sie den Datenschutzbeauftragten über die im Intranet hinterlegten Kontaktdaten."
+  },
+  {
+    "id": "faq-010",
+    "question": "Wie beantrage ich Fortbildungen?",
+    "answer": "Fortbildungen können über das Weiterbildungsportal beantragt und von der Führungskraft freigegeben werden."
+  }
+]
