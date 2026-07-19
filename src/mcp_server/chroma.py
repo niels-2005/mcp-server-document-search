@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import os
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import chromadb
 from chromadb.errors import NotFoundError
@@ -16,6 +17,7 @@ from dotenv import load_dotenv
 COLLECTION_NAME = "company_documents"
 EMBEDDING_MODEL = "text-embedding-3-small"
 MAX_COSINE_DISTANCE = 0.5
+MAX_QUERY_LENGTH = 1_000
 NO_MATCH_MESSAGE = "Keine passende Antwort gefunden."
 DOCUMENTS_PATH = Path(__file__).resolve().parents[2] / "documents" / "company_docs.json"
 
@@ -45,11 +47,17 @@ def load_company_documents(path: Path = DOCUMENTS_PATH) -> list[CompanyDocument]
         payload = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise DocumentValidationError(f"Dokumentdatei nicht gefunden: {path}") from exc
+    except OSError as exc:
+        raise DocumentValidationError(
+            f"Dokumentdatei kann nicht gelesen werden: {path}"
+        ) from exc
     except json.JSONDecodeError as exc:
         raise DocumentValidationError(f"Ungültiges JSON in {path}: {exc.msg}") from exc
 
     if not isinstance(payload, list):
-        raise DocumentValidationError("Die Dokumentdatei muss ein JSON-Array enthalten.")
+        raise DocumentValidationError(
+            "Die Dokumentdatei muss ein JSON-Array enthalten."
+        )
 
     documents: list[CompanyDocument] = []
     known_ids: set[str] = set()
@@ -57,20 +65,30 @@ def load_company_documents(path: Path = DOCUMENTS_PATH) -> list[CompanyDocument]
         if not isinstance(item, dict):
             raise DocumentValidationError(f"Eintrag {index} muss ein JSON-Objekt sein.")
 
-        values = {field: item.get(field) for field in ("id", "question", "answer")}
-        if not all(isinstance(value, str) and value.strip() for value in values.values()):
+        document_id = item.get("id")
+        question = item.get("question")
+        answer = item.get("answer")
+        if not (
+            isinstance(document_id, str)
+            and document_id.strip()
+            and isinstance(question, str)
+            and question.strip()
+            and isinstance(answer, str)
+            and answer.strip()
+        ):
             raise DocumentValidationError(
-                f"Eintrag {index} benötigt nichtleere String-Felder id, question und answer."
+                "Eintrag "
+                f"{index} benötigt nichtleere String-Felder id, question und answer."
             )
-        if values["id"] in known_ids:
-            raise DocumentValidationError(f"Doppelte Dokument-ID: {values['id']}")
+        if document_id in known_ids:
+            raise DocumentValidationError(f"Doppelte Dokument-ID: {document_id}")
 
-        known_ids.add(values["id"])
+        known_ids.add(document_id)
         documents.append(
             CompanyDocument(
-                id=values["id"].strip(),
-                question=values["question"].strip(),
-                answer=values["answer"].strip(),
+                id=document_id.strip(),
+                question=question.strip(),
+                answer=answer.strip(),
             )
         )
     return documents
@@ -97,21 +115,29 @@ def get_embedding_function() -> OpenAIEmbeddingFunction:
 
 
 def get_or_create_collection(client: chromadb.ClientAPI) -> Any:
+    """Return the configured FAQ collection, creating it when it is missing."""
     return client.get_or_create_collection(
         name=COLLECTION_NAME,
-        embedding_function=get_embedding_function(),
+        # Chroma's generic protocol does not match OpenAIEmbeddingFunction's
+        # string-only callable signature in the installed version.
+        embedding_function=cast(Any, get_embedding_function()),
         configuration={"hnsw": {"space": "cosine"}},
     )
 
 
-def sync_documents(client: chromadb.ClientAPI, documents: list[CompanyDocument]) -> IngestSummary:
+def sync_documents(
+    client: chromadb.ClientAPI, documents: list[CompanyDocument]
+) -> IngestSummary:
     """Make the Chroma collection exactly match the provided FAQ records."""
     collection = get_or_create_collection(client)
     existing = collection.get(include=["documents", "metadatas"])
     existing_records = {
         record_id: (question, metadata or {})
         for record_id, question, metadata in zip(
-            existing["ids"], existing.get("documents") or [], existing.get("metadatas") or []
+            existing["ids"],
+            existing.get("documents") or [],
+            existing.get("metadatas") or [],
+            strict=True,
         )
     }
 
@@ -148,21 +174,29 @@ def sync_documents(client: chromadb.ClientAPI, documents: list[CompanyDocument])
     )
 
 
-def search_company_documents(query: str, client: chromadb.ClientAPI | None = None) -> str:
+def search_company_documents(
+    query: str, client: chromadb.ClientAPI | None = None
+) -> str:
     """Return the answer for the nearest question when it satisfies the threshold."""
-    if not query.strip():
+    normalized_query = query.strip()
+    if not normalized_query:
         return NO_MATCH_MESSAGE
+    if len(normalized_query) > MAX_QUERY_LENGTH:
+        raise ValueError(
+            f"Die Suchanfrage darf maximal {MAX_QUERY_LENGTH} Zeichen enthalten."
+        )
 
     client = client or get_chroma_client()
     try:
         collection = client.get_collection(
-            name=COLLECTION_NAME, embedding_function=get_embedding_function()
+            name=COLLECTION_NAME,
+            embedding_function=cast(Any, get_embedding_function()),
         )
     except NotFoundError:
         return NO_MATCH_MESSAGE
 
     result = collection.query(
-        query_texts=[query], n_results=1, include=["metadatas", "distances"]
+        query_texts=[normalized_query], n_results=1, include=["metadatas", "distances"]
     )
     distances = result.get("distances") or []
     metadatas = result.get("metadatas") or []
@@ -171,6 +205,10 @@ def search_company_documents(query: str, client: chromadb.ClientAPI | None = Non
 
     distance = distances[0][0]
     answer = metadatas[0][0].get("answer")
-    if distance is None or distance > MAX_COSINE_DISTANCE or not isinstance(answer, str):
+    if (
+        not isinstance(distance, Real)
+        or distance > MAX_COSINE_DISTANCE
+        or not isinstance(answer, str)
+    ):
         return NO_MATCH_MESSAGE
     return answer

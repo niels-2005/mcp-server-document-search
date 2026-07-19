@@ -1,4 +1,11 @@
+sandbox_mode = "workspace-write"
+approval_policy = "on-request"
+
 [mcp_servers.fastmcp_docs]
 name = "FastMCP Documentation"
 url = "https://gofastmcp.com/mcp"
 enabled = true
+
+# [mcp_servers.company_documents]
+# url = "http://127.0.0.1:8000/mcp"
+# bearer_token_env_var = "MCP_AUTH_TOKEN"

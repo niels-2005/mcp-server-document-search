@@ -6,9 +6,12 @@ import pytest
 
 from mcp_server import get_http_server_config
 from mcp_server.chroma import (
+    MAX_QUERY_LENGTH,
     NO_MATCH_MESSAGE,
     CompanyDocument,
     DocumentValidationError,
+    get_chroma_client,
+    get_embedding_function,
     load_company_documents,
     search_company_documents,
     sync_documents,
@@ -29,7 +32,9 @@ class FakeCollection:
     def upsert(
         self, *, ids: list[str], documents: list[str], metadatas: list[dict[str, str]]
     ) -> None:
-        self.records.update(dict(zip(ids, zip(documents, metadatas))))
+        self.records.update(
+            dict(zip(ids, zip(documents, metadatas, strict=True), strict=True))
+        )
 
     def delete(self, *, ids: list[str]) -> None:
         for record_id in ids:
@@ -52,13 +57,33 @@ def test_load_company_documents_rejects_duplicate_ids(tmp_path) -> None:
         load_company_documents(source)
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param({"id": "faq-1", "question": "A"}, id="missing-answer"),
+        pytest.param({"id": "faq-1", "question": "A", "answer": ""}, id="empty-answer"),
+        pytest.param(
+            {"id": "faq-1", "question": "A", "answer": 1}, id="non-string-answer"
+        ),
+    ],
+)
+def test_load_company_documents_rejects_invalid_record_fields(tmp_path, record) -> None:
+    source = tmp_path / "documents.json"
+    source.write_text(json.dumps([record]), encoding="utf-8")
+
+    with pytest.raises(DocumentValidationError, match="nichtleere String-Felder"):
+        load_company_documents(source)
+
+
 def test_sync_documents_upserts_changes_and_deletes_stale(monkeypatch) -> None:
     collection = FakeCollection()
     collection.records = {
         "changed": ("Alte Frage", {"answer": "Alte Antwort"}),
         "stale": ("Veraltet", {"answer": "Veraltet"}),
     }
-    monkeypatch.setattr("mcp_server.chroma.get_or_create_collection", lambda _: collection)
+    monkeypatch.setattr(
+        "mcp_server.chroma.get_or_create_collection", lambda _: collection
+    )
 
     summary = sync_documents(
         object(),
@@ -80,8 +105,12 @@ def test_sync_documents_upserts_changes_and_deletes_stale(monkeypatch) -> None:
 class QueryCollection:
     def __init__(self, result: dict[str, list[list[object]]]) -> None:
         self.result = result
+        self.query_texts: list[str] | None = None
 
-    def query(self, **kwargs) -> dict[str, list[list[object]]]:
+    def query(
+        self, *, query_texts: list[str], **kwargs: object
+    ) -> dict[str, list[list[object]]]:
+        self.query_texts = query_texts
         return self.result
 
 
@@ -122,8 +151,54 @@ def test_search_returns_no_match_without_answer_metadata(monkeypatch) -> None:
     assert search_company_documents("Eine Frage", client) == NO_MATCH_MESSAGE
 
 
+def test_search_returns_no_match_for_non_numeric_distance(monkeypatch) -> None:
+    monkeypatch.setattr("mcp_server.chroma.get_embedding_function", lambda: object())
+    client = QueryClient(
+        QueryCollection(
+            {"distances": [["invalid"]], "metadatas": [[{"answer": "Antwort"}]]}
+        )
+    )
+
+    assert search_company_documents("Eine Frage", client) == NO_MATCH_MESSAGE
+
+
 def test_search_returns_no_match_for_empty_query() -> None:
     assert search_company_documents("   ") == NO_MATCH_MESSAGE
+
+
+def test_search_normalizes_query_before_querying(monkeypatch) -> None:
+    monkeypatch.setattr("mcp_server.chroma.get_embedding_function", lambda: object())
+    collection = QueryCollection(
+        {"distances": [[0.1]], "metadatas": [[{"answer": "Antwort"}]]}
+    )
+    client = QueryClient(collection)
+
+    search_company_documents("  Eine Frage  ", client)
+
+    assert collection.query_texts == ["Eine Frage"]
+
+
+def test_search_rejects_query_exceeding_maximum_length() -> None:
+    query = "x" * (MAX_QUERY_LENGTH + 1)
+
+    with pytest.raises(ValueError, match=f"maximal {MAX_QUERY_LENGTH}"):
+        search_company_documents(query)
+
+
+def test_load_company_documents_wraps_read_error(tmp_path, monkeypatch) -> None:
+    source = tmp_path / "documents.json"
+
+    def raise_permission_error(*args, **kwargs) -> str:
+        raise PermissionError("Zugriff verweigert")
+
+    monkeypatch.setattr(type(source), "read_text", raise_permission_error)
+
+    with pytest.raises(
+        DocumentValidationError, match="kann nicht gelesen werden"
+    ) as exc_info:
+        load_company_documents(source)
+
+    assert isinstance(exc_info.value.__cause__, PermissionError)
 
 
 def test_http_server_config_uses_environment_defaults(monkeypatch) -> None:
@@ -145,3 +220,28 @@ def test_http_server_config_requires_auth_token(monkeypatch) -> None:
 
     with pytest.raises(RuntimeError, match="MCP_AUTH_TOKEN"):
         get_http_server_config()
+
+
+def test_http_server_config_rejects_non_integer_port(monkeypatch) -> None:
+    monkeypatch.setattr("mcp_server.load_dotenv", lambda: False)
+    monkeypatch.setenv("MCP_AUTH_TOKEN", "test-token")
+    monkeypatch.setenv("MCP_PORT", "invalid")
+
+    with pytest.raises(RuntimeError, match="MCP_PORT"):
+        get_http_server_config()
+
+
+def test_chroma_client_rejects_non_integer_port(monkeypatch) -> None:
+    monkeypatch.setattr("mcp_server.chroma.load_dotenv", lambda: False)
+    monkeypatch.setenv("CHROMA_PORT", "invalid")
+
+    with pytest.raises(RuntimeError, match="CHROMA_PORT"):
+        get_chroma_client()
+
+
+def test_embedding_function_requires_api_key(monkeypatch) -> None:
+    monkeypatch.setattr("mcp_server.chroma.load_dotenv", lambda: False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY"):
+        get_embedding_function()
