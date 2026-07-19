@@ -4,20 +4,26 @@ from __future__ import annotations
 
 import json
 import os
+import random
+import time
 from dataclasses import dataclass
 from numbers import Real
 from pathlib import Path
 from typing import Any, cast
 
 import chromadb
+import openai
 from chromadb.errors import NotFoundError
 from chromadb.utils.embedding_functions import OpenAIEmbeddingFunction
 from dotenv import load_dotenv
+from fastmcp.exceptions import ToolError
 
 COLLECTION_NAME = "company_documents"
 EMBEDDING_MODEL = "text-embedding-3-small"
 MAX_COSINE_DISTANCE = 0.5
 MAX_QUERY_LENGTH = 1_000
+RETRY_DEADLINE_SECONDS = 30.0
+RETRY_MAX_DELAY_SECONDS = 8.0
 NO_MATCH_MESSAGE = "Keine passende Antwort gefunden."
 DOCUMENTS_PATH = Path(__file__).resolve().parents[2] / "documents" / "company_docs.json"
 
@@ -39,6 +45,61 @@ class IngestSummary:
     updated: int
     deleted: int
     unchanged: int
+
+
+@dataclass(frozen=True)
+class DocumentSearchService:
+    """Shared, retrying document-search dependency for MCP tool calls."""
+
+    client: chromadb.ClientAPI
+    embedding_function: OpenAIEmbeddingFunction
+
+    async def search(self, query: str) -> str:
+        """Search documents with retrying transient dependency failures."""
+        deadline = time.monotonic() + RETRY_DEADLINE_SECONDS
+        delay = 1.0
+        while True:
+            try:
+                return await _run_in_thread(
+                    search_company_documents,
+                    query,
+                    self.client,
+                    self.embedding_function,
+                )
+            except _TRANSIENT_EXCEPTIONS as exc:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ToolError(
+                        "Die Dokumentensuche ist vorübergehend nicht verfügbar. "
+                        "Bitte versuche es später erneut."
+                    ) from exc
+                sleep_for = min(delay * random.uniform(0.5, 1.0), remaining)
+                await _sleep(sleep_for)
+                delay = min(delay * 2, RETRY_MAX_DELAY_SECONDS)
+
+
+async def _run_in_thread(function: Any, *args: Any) -> Any:
+    """Run the synchronous Chroma client without blocking the MCP event loop."""
+    import asyncio
+
+    return await asyncio.to_thread(function, *args)
+
+
+async def _sleep(seconds: float) -> None:
+    """Sleep between retry attempts; kept separate for deterministic tests."""
+    import asyncio
+
+    await asyncio.sleep(seconds)
+
+
+_TRANSIENT_EXCEPTIONS = (
+    ConnectionError,
+    OSError,
+    TimeoutError,
+    openai.APIConnectionError,
+    openai.RateLimitError,
+    openai.InternalServerError,
+)
 
 
 def load_company_documents(path: Path = DOCUMENTS_PATH) -> list[CompanyDocument]:
@@ -94,21 +155,17 @@ def load_company_documents(path: Path = DOCUMENTS_PATH) -> list[CompanyDocument]
     return documents
 
 
-def get_chroma_client() -> chromadb.ClientAPI:
-    """Create an HTTP client for the development or deployment Chroma instance."""
+def get_chroma_client(path: Path | None = None) -> chromadb.ClientAPI:
+    """Create the persistent local Chroma client used by the application."""
     load_dotenv()
-    host = os.getenv("CHROMA_HOST", "127.0.0.1")
-    try:
-        port = int(os.getenv("CHROMA_PORT", "8001"))
-    except ValueError as exc:
-        raise RuntimeError("CHROMA_PORT muss eine ganze Zahl sein.") from exc
-    return chromadb.HttpClient(host=host, port=port)
+    directory = path or Path(os.getenv("MCP_CHROMA_DIR", ".data/mcp-server/chroma"))
+    return chromadb.PersistentClient(path=str(directory))
 
 
-def get_embedding_function() -> OpenAIEmbeddingFunction:
+def get_embedding_function(api_key: str | None = None) -> OpenAIEmbeddingFunction:
     """Create the embedding function used consistently for ingestion and search."""
     load_dotenv()
-    api_key = os.getenv("OPENAI_API_KEY")
+    api_key = api_key or os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError("OPENAI_API_KEY ist nicht gesetzt.")
     return OpenAIEmbeddingFunction(api_key=api_key, model_name=EMBEDDING_MODEL)
@@ -175,7 +232,9 @@ def sync_documents(
 
 
 def search_company_documents(
-    query: str, client: chromadb.ClientAPI | None = None
+    query: str,
+    client: chromadb.ClientAPI | None = None,
+    embedding_function: OpenAIEmbeddingFunction | None = None,
 ) -> str:
     """Return the answer for the nearest question when it satisfies the threshold."""
     normalized_query = query.strip()
@@ -190,7 +249,9 @@ def search_company_documents(
     try:
         collection = client.get_collection(
             name=COLLECTION_NAME,
-            embedding_function=cast(Any, get_embedding_function()),
+            embedding_function=cast(
+                Any, embedding_function or get_embedding_function()
+            ),
         )
     except NotFoundError:
         return NO_MATCH_MESSAGE

@@ -231,12 +231,16 @@ def test_http_server_config_rejects_non_integer_port(monkeypatch) -> None:
         get_http_server_config()
 
 
-def test_chroma_client_rejects_non_integer_port(monkeypatch) -> None:
-    monkeypatch.setattr("mcp_server.chroma.load_dotenv", lambda: False)
-    monkeypatch.setenv("CHROMA_PORT", "invalid")
+def test_chroma_client_persists_documents_across_client_instances(tmp_path) -> None:
+    database_path = tmp_path / "chroma"
+    first_client = get_chroma_client(database_path)
+    collection = first_client.get_or_create_collection("persistence-test")
+    collection.add(ids=["faq-1"], embeddings=[[0.1, 0.2]])
 
-    with pytest.raises(RuntimeError, match="CHROMA_PORT"):
-        get_chroma_client()
+    second_client = get_chroma_client(database_path)
+    persisted_collection = second_client.get_collection("persistence-test")
+
+    assert persisted_collection.get(ids=["faq-1"])["ids"] == ["faq-1"]
 
 
 def test_embedding_function_requires_api_key(monkeypatch) -> None:
